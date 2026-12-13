@@ -1956,6 +1956,309 @@ if (flash.shadow.map){ flash.shadow.map.dispose(); flash.shadow.map = null; }
   }
 }
 
+/* ================= Rev.13 モデルと体験の質 ================= */
+// --- もじゃの吹き出し ---
+const bubbleStyle = document.createElement('style');
+bubbleStyle.textContent = `
+  #mojaBubble { position:fixed; z-index:12; pointer-events:none; max-width:230px;
+    background:rgba(255,251,240,.96); color:#3a3226; border-radius:14px;
+    padding:9px 13px; font-size:13.5px; line-height:1.55;
+    box-shadow:0 8px 26px rgba(0,0,0,.45); opacity:0; transform:translate(-50%,-100%) scale(.85);
+    transition:opacity .25s, transform .25s; }
+  #mojaBubble.show { opacity:1; transform:translate(-50%,-100%) scale(1); }
+  #mojaBubble::after { content:''; position:absolute; left:50%; bottom:-7px; margin-left:-7px;
+    border:7px solid transparent; border-top-color:rgba(255,251,240,.96); border-bottom:none; }
+  #album { position:fixed; left:16px; bottom:16px; z-index:11; display:flex; flex-direction:column;
+    gap:5px; pointer-events:none; }
+  #album .item { pointer-events:auto; cursor:pointer; font-size:12px; letter-spacing:.12em;
+    color:#f3e9d2; background:rgba(30,24,16,.72); border:1px solid rgba(201,185,138,.45);
+    border-radius:999px; padding:4px 12px; backdrop-filter:blur(4px); transition:background .2s; }
+  #album .item:hover { background:rgba(90,70,35,.85); }
+  #flashFx { position:fixed; inset:0; z-index:8; pointer-events:none; opacity:0;
+    background:radial-gradient(ellipse at center, rgba(255,220,150,.55), transparent 65%); }
+  @media (max-width:640px){ #album{ display:none; } }
+`;
+document.head.appendChild(bubbleStyle);
+const bubble = document.createElement('div'); bubble.id = 'mojaBubble'; document.body.appendChild(bubble);
+const albumEl = document.createElement('div'); albumEl.id = 'album'; document.body.appendChild(albumEl);
+const flashFx = document.createElement('div'); flashFx.id = 'flashFx'; document.body.appendChild(flashFx);
+
+let bubbleTimer = 0;
+function mojaSay(text, ms=3200){
+  bubble.textContent = text;
+  bubble.classList.add('show');
+  clearTimeout(bubbleTimer);
+  bubbleTimer = setTimeout(()=>bubble.classList.remove('show'), ms);
+}
+updaters.push(() => {
+  const p = moja.group.position.clone(); p.y += 0.62;
+  p.project(camera);
+  if (p.z > 1){ bubble.style.opacity = 0; return; }
+  bubble.style.left = ((p.x*0.5+0.5)*innerWidth) + 'px';
+  bubble.style.top = ((-p.y*0.5+0.5)*innerHeight) + 'px';
+});
+
+// --- イベント連動セリフ（既存関数をラップ） ---
+const MOJA_LINES = {
+  start:['てがかりをよく読んで、ライトで照らして探すにゃ。',
+         '棚の奥も、ガラスの中も、よく見てにゃ。'],
+  idle:['…しーん。宝物は静かに眠ってるにゃ。',
+        '月がきれいにゃ。窓辺も見たかにゃ？',
+        'ほこりが光ってるにゃ。じっくり観察にゃ。',
+        '時計の針、進んでるにゃ。'],
+  near:['近い気がするにゃ…！','このあたり、きらっとしたにゃ！'],
+  decoy:['それは違うみたいにゃ。','うーん、惜しいにゃ。'],
+};
+let lastIdleAt = performance.now(), lastNearAt = 0, lastFoundAt = 0, combo = 0;
+const _toast = toast;
+toast = function(big, sub, ms){
+  _toast(big, sub, ms);
+  if (big && big.includes('発見')) mojaSay('やったにゃ！ ' + big.replace('発見！','') + 'にゃ！', 3600);
+};
+const _startGame = startGame;
+startGame = function(){
+  _startGame();
+  combo = 0; albumEl.innerHTML = '';
+  setTimeout(()=>mojaSay(MOJA_LINES.start[(Math.random()*MOJA_LINES.start.length)|0], 4200), 1400);
+};
+const _onTreasureClicked = onTreasureClicked;
+onTreasureClicked = function(tr){
+  const wasFound = tr.found;
+  _onTreasureClicked(tr);
+  if (!wasFound){
+    // 金色フラッシュ＋FOVパンチ
+    flashFx.style.transition = 'none'; flashFx.style.opacity = 1;
+    requestAnimationFrame(()=>{ flashFx.style.transition = 'opacity .9s'; flashFx.style.opacity = 0; });
+    const fov0 = camera.fov; let k = 0;
+    const punch = (t,dt)=>{ k += dt*2.2;
+      camera.fov = fov0 - Math.sin(Math.min(k,1)*Math.PI)*3.2;
+      camera.updateProjectionMatrix();
+      if (k>=1){ camera.fov = fov0; camera.updateProjectionMatrix();
+        updaters.splice(updaters.indexOf(punch),1); } };
+    updaters.push(punch);
+    // 連続発見コンボ
+    const now = performance.now();
+    combo = (now - lastFoundAt < 45000 && lastFoundAt) ? combo+1 : 1;
+    lastFoundAt = now;
+    if (combo >= 2) setTimeout(()=>mojaSay(`${combo}連続発見にゃ！ 観察眼が冴えてるにゃ！`, 3400), 900);
+    // アルバムに追加
+    const item = document.createElement('div');
+    item.className = 'item'; item.textContent = '◆ ' + tr.name;
+    item.addEventListener('click', ()=>{ inspectTreasure(tr); playTap(); });
+    albumEl.appendChild(item);
+  }
+};
+// 近づいたら教えてくれる（ホット＆コールド）
+updaters.push(() => {
+  if (!game.started || game.finished) return;
+  const now = performance.now();
+  const c = currentClue();
+  if (c && now - lastNearAt > 9000){
+    const wp = new THREE.Vector3(); c.group.getWorldPosition(wp); wp.y += 0.45;
+    if (flashTargetPos.distanceTo(wp) < 1.15){
+      lastNearAt = now;
+      mojaSay(MOJA_LINES.near[(Math.random()*MOJA_LINES.near.length)|0], 2600);
+      if (audioCtx) tone(1568, audioCtx.currentTime, 0.5, 0.05, 'sine');
+    }
+  }
+  if (now - lastIdleAt > 42000){
+    lastIdleAt = now;
+    mojaSay(MOJA_LINES.idle[(Math.random()*MOJA_LINES.idle.length)|0], 3800);
+  }
+});
+// ダブルタップで全体に戻る
+let lastTapAt = 0;
+renderer.domElement.addEventListener('pointerup', () => {
+  const now = performance.now();
+  if (now - lastTapAt < 320 && game.started) flyHome();
+  lastTapAt = now;
+});
+// 重い端末では自動で軽くする
+{
+  let ema = 16, checked = false;
+  updaters.push((t,dt) => {
+    ema = ema*0.96 + dt*1000*0.04;
+    if (!checked && game.started && game.elapsed > 5){
+      checked = true;
+      if (ema > 27){
+        bloom.enabled = false;
+        composer.setPixelRatio(1);
+        renderer.setPixelRatio(1);
+      }
+    }
+  });
+}
+
+// --- モデル格上げ: 望遠鏡（窓辺） ---
+{
+  const g = new THREE.Group();
+  const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.085,0.125,1.25,24),
+    new THREE.MeshStandardMaterial({ color:0xb8912f, roughness:0.28, metalness:0.95, envMapIntensity:1.1 }));
+  tube.castShadow = true;
+  const tubeG = new THREE.Group(); tubeG.add(tube);
+  const eye = new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.05,0.22,14), MAT.iron);
+  eye.position.y = -0.72; tubeG.add(eye);
+  const finder = new THREE.Mesh(new THREE.CylinderGeometry(0.028,0.035,0.5,12), MAT.brass);
+  finder.position.set(0.13,0.18,0); tubeG.add(finder);
+  for (const y of [-0.45,0.05,0.55]){
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.1-(y+0.45)*0.02,0.016,10,28), MAT.darkWood);
+    band.rotation.x = Math.PI/2; band.position.y = y; tubeG.add(band);
+  }
+  tubeG.position.y = 1.32; tubeG.rotation.z = 0.72; tubeG.rotation.y = 0.25;
+  g.add(tubeG);
+  const mount = new THREE.Mesh(new THREE.SphereGeometry(0.11,18,14), MAT.iron);
+  mount.position.y = 1.18; g.add(mount);
+  for (let i=0;i<3;i++){
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028,0.038,1.35,10), MAT.darkWood);
+    const a = i/3*Math.PI*2;
+    leg.position.set(Math.cos(a)*0.34, 0.6, Math.sin(a)*0.34);
+    leg.rotation.set(Math.sin(a)*0.42, 0, -Math.cos(a)*0.42);
+    leg.castShadow = true; g.add(leg);
+  }
+  g.position.set(-5.85, 0, 0.55); g.rotation.y = -0.5;
+  scene.add(g);
+}
+// --- 砂時計（机の上、ときどき反転） ---
+{
+  const g = new THREE.Group();
+  const glassMat = new THREE.MeshPhysicalMaterial({ color:0xd8e8ee, roughness:0.05,
+    transparent:true, opacity:0.28, envMapIntensity:1.4, side:THREE.DoubleSide });
+  const bulbGeo = new THREE.LatheGeometry(
+    [[0.001,-0.21],[0.085,-0.2],[0.1,-0.1],[0.028,0],[0.1,0.1],[0.085,0.2],[0.001,0.21]]
+      .map(p=>new THREE.Vector2(p[0],p[1])), 28);
+  const bulb = new THREE.Mesh(bulbGeo, glassMat); g.add(bulb);
+  const sandMat = new THREE.MeshStandardMaterial({ color:0xe3c98a, roughness:0.9 });
+  const sandTop = new THREE.Mesh(new THREE.ConeGeometry(0.062,0.1,20), sandMat);
+  sandTop.rotation.x = Math.PI; sandTop.position.y = 0.1; g.add(sandTop);
+  const sandBot = new THREE.Mesh(new THREE.ConeGeometry(0.075,0.09,20), sandMat);
+  sandBot.position.y = -0.155; g.add(sandBot);
+  for (const s of [-1,1]){
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.125,0.125,0.035,24), MAT.darkWood);
+    cap.position.y = s*0.225; cap.castShadow = true; g.add(cap);
+  }
+  for (let i=0;i<3;i++){
+    const a = i/3*Math.PI*2;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.014,0.014,0.45,8), MAT.brass);
+    post.position.set(Math.cos(a)*0.11, 0, Math.sin(a)*0.11); g.add(post);
+  }
+  g.position.set(-0.18, 1.07, 0.34);
+  desk.add(g);
+  let flipT = -10, flipped = false;
+  updaters.push(t => {
+    if (t - flipT > 34){ flipT = t; flipped = !flipped; }
+    const k = Math.min((t-flipT)/0.9, 1);
+    const e = k<0.5 ? 2*k*k : 1-Math.pow(-2*k+2,2)/2;
+    g.rotation.x = (flipped ? Math.PI : 0) + (flipped ? -1 : 1) * (1-e) * Math.PI * (k<1?1:0) * (flipped?1:-1) * 0
+      + e * (flipped ? Math.PI : 0) * 0; // 下で上書き
+    g.rotation.x = (flipped ? e : 1-e) * Math.PI;
+    const flow = (t - flipT) / 34;
+    sandTop.scale.y = Math.max(0.15, 1-flow);
+    sandBot.scale.y = 0.4 + flow*0.6;
+  });
+}
+// --- 開いた本（ページがめくれる気配） ---
+{
+  const pageTex = canvasTex(256,340,(g,w,h)=>{
+    g.fillStyle = '#efe4c8'; g.fillRect(0,0,w,h);
+    g.fillStyle = 'rgba(70,58,40,0.8)';
+    for (let i=0;i<17;i++) g.fillRect(26, 34+i*17, w-52-rnd(0,50), 4.5);
+    g.strokeStyle = '#8a6a34'; g.lineWidth = 3;
+    g.beginPath(); g.arc(w/2, 92, 44, 0, 7); g.stroke();
+    g.beginPath(); g.arc(w/2, 92, 30, 0, 7); g.stroke();
+  });
+  const g = new THREE.Group();
+  const cover = new THREE.Mesh(new THREE.BoxGeometry(0.72,0.045,0.52),
+    new THREE.MeshStandardMaterial({ color:0x5e2e3e, roughness:0.7 }));
+  cover.castShadow = true; g.add(cover);
+  const mkPage = side => {
+    const pivot = new THREE.Group();
+    const page = new THREE.Mesh(new THREE.PlaneGeometry(0.33,0.48,10,1),
+      new THREE.MeshStandardMaterial({ map:pageTex, roughness:0.9, side:THREE.DoubleSide }));
+    page.rotation.x = -Math.PI/2;
+    page.position.x = side*0.165;
+    pivot.add(page); pivot.position.y = 0.035;
+    g.add(pivot); return pivot;
+  };
+  const lp = mkPage(-1), rp = mkPage(1);
+  lp.rotation.z = 0.055; rp.rotation.z = -0.055;
+  g.position.set(0.55, caseL.userData.topY+0.03, 0.12);
+  g.rotation.y = 0.5;
+  caseL.add(g);
+  updaters.push(t => { rp.rotation.z = -0.055 + Math.sin(t*0.8)*0.012; });
+}
+// --- 立てかけた額縁 ---
+{
+  const spots = [[3.6,5.18,0.12,0],[4.55,5.22,-0.06,2],[2.75,5.2,0.2,1]];
+  for (const [x,z,ry,kind] of spots){
+    const p = painting(kind, 0.95, 1.3);
+    p.position.set(x, 0.68, z);
+    p.rotation.set(-0.14, Math.PI+ry, 0);
+    scene.add(p);
+  }
+}
+// --- もじゃの細部（おなか・肉球・しっぽの縞・輪のきらめき） ---
+{
+  const cream = new THREE.MeshStandardMaterial({ color:0xfbf6ea, roughness:0.95 });
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.15,24,18), cream);
+  belly.scale.set(0.85,1.05,0.55); belly.position.set(0,-0.17,0.13);
+  moja.group.add(belly);
+  const pinkM = new THREE.MeshStandardMaterial({ color:0xf2a7bb, roughness:0.7 });
+  for (const s of [-1,1]){
+    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.038,14,10), pinkM);
+    pad.scale.set(1,1.25,0.5); pad.position.set(s*0.3,-0.24,0.12);
+    moja.group.add(pad);
+  }
+  const N = 14, pos = new Float32Array(N*3);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos,3));
+  const sparkles = new THREE.Points(geo, new THREE.PointsMaterial({
+    color:0xbdf0ff, size:0.035, map:softDot, alphaMap:softDot, transparent:true,
+    opacity:0.9, blending:THREE.AdditiveBlending, depthWrite:false }));
+  moja.group.add(sparkles);
+  updaters.push(t => {
+    const p = geo.attributes.position;
+    for (let i=0;i<N;i++){
+      const a = t*1.5 + i/N*Math.PI*2;
+      p.array[i*3]   = Math.cos(a)*0.31;
+      p.array[i*3+1] = -0.05 + Math.sin(a*2+t)*0.05 + Math.sin(a)*0.1;
+      p.array[i*3+2] = Math.sin(a)*0.31;
+    }
+    p.needsUpdate = true;
+  });
+}
+// --- 宝物のさらなる細部 ---
+{
+  // 青磁に蓋と染付の帯
+  const celadon = TREASURES.find(t=>t.id==='celadon');
+  const lid = lathe([[0.001,0.1],[0.09,0.09],[0.15,0.04],[0.17,0.0]],
+    new THREE.MeshPhysicalMaterial({ color:0x9db8a4, roughness:0.18, clearcoat:0.85,
+      clearcoatRoughness:0.22, envMapIntensity:0.85 }), 40);
+  lid.position.y = 0.94; celadon.group.add(lid);
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.035,16,12), MAT.brass);
+  knob.position.y = 1.06; celadon.group.add(knob);
+  // 地球儀に地平環
+  const globe = TREASURES.find(t=>t.id==='globe');
+  const horizon = new THREE.Mesh(new THREE.TorusGeometry(0.42,0.02,10,56), MAT.darkWood);
+  horizon.rotation.x = Math.PI/2; horizon.position.y = 0.72; horizon.castShadow = true;
+  globe.group.add(horizon);
+  // 達磨に座布団
+  const daruma = TREASURES.find(t=>t.id==='daruma');
+  const zabuton = new THREE.Mesh(new THREE.CylinderGeometry(0.42,0.46,0.07,28),
+    new THREE.MeshStandardMaterial({ color:0x31456b, roughness:0.95 }));
+  zabuton.position.y = 0.035; zabuton.receiveShadow = true;
+  daruma.group.add(zabuton);
+  daruma.group.children.forEach(c=>{ if (c!==zabuton) c.position.y += 0.07; });
+  // アストロラーベに吊り輪と鎖
+  const astro = TREASURES.find(t=>t.id==='astrolabe');
+  const hang = new THREE.Mesh(new THREE.TorusGeometry(0.07,0.014,10,28), MAT.brass);
+  hang.position.y = 1.22; astro.group.add(hang);
+  for (let i=0;i<4;i++){
+    const link = new THREE.Mesh(new THREE.TorusGeometry(0.032,0.009,8,18), MAT.brass);
+    link.position.y = 1.3+i*0.055; link.rotation.y = i%2 ? Math.PI/2 : 0;
+    astro.group.add(link);
+  }
+}
+
 animate();
 </script>
 </body>
