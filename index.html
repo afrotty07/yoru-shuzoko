@@ -1064,6 +1064,7 @@ const moja = (() => {
     tip.position.copy(curve.getPoint(1)); g.add(tip);
   }
   g.traverse(o=>{ if(o.isMesh) o.castShadow = true; });
+  g.scale.setScalar(0.85);
   scene.add(g);
 
   let celebrateT = -10;
@@ -1072,9 +1073,9 @@ const moja = (() => {
     const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd);
     const right = new THREE.Vector3().crossVectors(fwd, camera.up).normalize();
     const desired = camera.position.clone()
-      .addScaledVector(fwd, 3.1).addScaledVector(right, 1.32);
-    desired.y = camera.position.y - 0.78 + Math.sin(t*1.6)*0.07;
-    targetPos.lerp(desired, 1 - Math.pow(0.001, dt));
+      .addScaledVector(fwd, 3.45).addScaledVector(right, 1.5);
+    desired.y = camera.position.y - 0.85 + Math.sin(t*1.6)*0.07;
+    targetPos.lerp(desired, 1 - Math.pow(0.000001, dt));
     g.position.copy(targetPos);
     // 視線: ライトの先を見る
     const look = flashTargetPos.clone();
