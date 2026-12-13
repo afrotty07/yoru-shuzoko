@@ -131,6 +131,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 /* ============================================================
@@ -1653,6 +1654,307 @@ composer.addPass(new OutputPass());
 addEventListener('resize', () => {
   composer.setSize(innerWidth, innerHeight);
 });
+
+/* ================= Rev.12 さらに格上げ ================= */
+// フィルムグレイン＋色収差（映画っぽい仕上げ）
+{
+  const grainPass = new ShaderPass({
+    uniforms:{ tDiffuse:{value:null}, uTime:{value:0} },
+    vertexShader:`varying vec2 vUv; void main(){ vUv=uv;
+      gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader:`uniform sampler2D tDiffuse; uniform float uTime; varying vec2 vUv;
+      float rand(vec2 co){ return fract(sin(dot(co, vec2(12.9898,78.233)))*43758.5453); }
+      void main(){
+        vec2 d = vUv - 0.5;
+        float ca = dot(d,d) * 0.012;
+        vec3 col;
+        col.r = texture2D(tDiffuse, vUv + d*ca).r;
+        col.g = texture2D(tDiffuse, vUv).g;
+        col.b = texture2D(tDiffuse, vUv - d*ca).b;
+        col += (rand(vUv*vec2(1920.0,1080.0) + fract(uTime)*7.13) - 0.5) * 0.045;
+        col *= 1.0 - dot(d,d)*0.55;
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  });
+  composer.addPass(grainPass);
+  updaters.push(t => { grainPass.uniforms.uTime.value = t; });
+}
+// 床をクリアコート仕上げに（光の映り込み）
+scene.traverse(o => {
+  if (o.isMesh && o.material === MAT.floor){
+    o.material = new THREE.MeshPhysicalMaterial({
+      map:floorTex, bumpMap:floorTex, bumpScale:0.5,
+      roughness:0.52, clearcoat:0.55, clearcoatRoughness:0.32, envMapIntensity:0.55 });
+  }
+});
+flash.shadow.mapSize.set(2048,2048);
+if (flash.shadow.map){ flash.shadow.map.dispose(); flash.shadow.map = null; }
+
+// 天井ペンダントランプ（ゆらゆら）
+{
+  const g = new THREE.Group(); g.position.set(0, ROOM.h, 0.4);
+  const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.014,0.014,1.15,8), MAT.iron);
+  cord.position.y = -0.58; g.add(cord);
+  const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.42,0.36,28,1,true),
+    new THREE.MeshStandardMaterial({ color:0x2e4a44, roughness:0.35, metalness:0.55,
+      side:THREE.DoubleSide, envMapIntensity:0.8 }));
+  shade.position.y = -1.28; shade.castShadow = true; g.add(shade);
+  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.085,18,14),
+    new THREE.MeshBasicMaterial({ color:0xffe6b8 }));
+  bulb.position.y = -1.42; g.add(bulb);
+  const light = new THREE.PointLight(0xffc98a, 11, 13, 1.85);
+  light.position.y = -1.5; g.add(light);
+  scene.add(g);
+  updaters.push(t => {
+    g.rotation.z = Math.sin(t*0.55)*0.022;
+    g.rotation.x = Math.cos(t*0.43)*0.016;
+    light.intensity = 11 + Math.sin(t*9.7)*0.35;
+  });
+}
+// 壁時計（実時刻で動く）
+{
+  const g = new THREE.Group();
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.42,0.045,14,48), MAT.darkWood);
+  g.add(rim);
+  const faceTex = canvasTex(256,256,(c,w,h)=>{
+    c.fillStyle = '#efe6d0'; c.beginPath(); c.arc(128,128,126,0,7); c.fill();
+    c.fillStyle = '#3a3226'; c.font = 'bold 34px serif'; c.textAlign='center'; c.textBaseline='middle';
+    const nums = ['XII','I','II','III','IIII','V','VI','VII','VIII','IX','X','XI'];
+    nums.forEach((n,i)=>{ const a=i/12*Math.PI*2-Math.PI/2;
+      c.fillText(n, 128+Math.cos(a)*92, 128+Math.sin(a)*92); });
+    for (let i=0;i<60;i++){ const a=i/60*Math.PI*2;
+      c.fillRect(128+Math.cos(a)*116-1, 128+Math.sin(a)*116-1, 2, 2); }
+  });
+  const face = new THREE.Mesh(new THREE.CircleGeometry(0.42,48),
+    new THREE.MeshStandardMaterial({ map:faceTex, roughness:0.7 }));
+  face.position.z = 0.01; g.add(face);
+  const mkHand = (len,wid,col)=>{
+    const pivot = new THREE.Group();
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(wid,len,0.012),
+      new THREE.MeshStandardMaterial({ color:col, roughness:0.5 }));
+    hand.position.y = len/2-0.04; pivot.add(hand); pivot.position.z = 0.035;
+    g.add(pivot); return pivot;
+  };
+  const hourH = mkHand(0.21,0.035,0x2a241c), minH = mkHand(0.32,0.025,0x2a241c),
+        secH = mkHand(0.35,0.01,0xa63a2e);
+  const pin = new THREE.Mesh(new THREE.SphereGeometry(0.028,14,10), MAT.brass);
+  pin.position.z = 0.045; g.add(pin);
+  g.position.set(0, 4.82, -ROOM.d/2+0.12);
+  scene.add(g);
+  updaters.push(()=>{
+    const now = new Date();
+    const s = now.getSeconds() + now.getMilliseconds()/1000;
+    const m = now.getMinutes() + s/60;
+    const h = (now.getHours()%12) + m/60;
+    secH.rotation.z = -s/60*Math.PI*2;
+    minH.rotation.z = -m/60*Math.PI*2;
+    hourH.rotation.z = -h/12*Math.PI*2;
+  });
+}
+// カード目録キャビネット
+{
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.0,1.5,0.52), MAT.midWood);
+  body.position.y = 0.85; body.castShadow = body.receiveShadow = true; g.add(body);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(2.12,0.07,0.6), MAT.darkWood);
+  top.position.y = 1.64; top.castShadow = true; g.add(top);
+  for (let r=0;r<4;r++) for (let c=0;c<5;c++){
+    const front = new THREE.Mesh(new THREE.BoxGeometry(0.35,0.3,0.03),
+      new THREE.MeshStandardMaterial({ color:0x7a5230, roughness:0.62 }));
+    front.position.set(-0.78+c*0.39, 0.32+r*0.35, 0.275); g.add(front);
+    const label = new THREE.Mesh(new THREE.BoxGeometry(0.17,0.07,0.012), MAT.paper);
+    label.position.set(front.position.x, front.position.y+0.05, 0.295); g.add(label);
+    const pull = new THREE.Mesh(new THREE.TorusGeometry(0.035,0.009,8,18,Math.PI), MAT.brass);
+    pull.position.set(front.position.x, front.position.y-0.05, 0.3);
+    pull.rotation.z = Math.PI; g.add(pull);
+  }
+  for (const sx of [-1,1]){
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.09,0.22,0.09), MAT.darkWood);
+    leg.position.set(sx*0.9,0.11,0.18); g.add(leg);
+    const leg2 = leg.clone(); leg2.position.z = -0.18; g.add(leg2);
+  }
+  g.position.set(-4.9, 0, ROOM.d/2-0.42); g.rotation.y = Math.PI;
+  scene.add(g);
+}
+// 布をかぶった彫像
+{
+  const pts = [[0.52,0],[0.5,0.25],[0.38,0.8],[0.34,1.25],[0.4,1.6],[0.3,1.95],[0.17,2.18],[0.001,2.3]]
+    .map(p=>new THREE.Vector2(p[0],p[1]));
+  const geo = new THREE.LatheGeometry(pts, 56);
+  const pos = geo.attributes.position;
+  for (let i=0;i<pos.count;i++){
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const a = Math.atan2(z,x);
+    const fold = 1 + Math.sin(a*9 + y*1.6)*0.055*(1.15 - y/2.6);
+    pos.setX(i, x*fold); pos.setZ(i, z*fold);
+  }
+  geo.computeVertexNormals();
+  const statue = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    color:0xd9d2c2, roughness:0.94, bumpMap:wallTex, bumpScale:0.15 }));
+  statue.castShadow = statue.receiveShadow = true;
+  statue.position.set(6.45, 0, -4.55);
+  scene.add(statue);
+}
+// 窓のカーテン（風に揺れる）
+{
+  const geo = new THREE.PlaneGeometry(0.85, 3.5, 14, 22);
+  const base = geo.attributes.position.array.slice();
+  const curtain = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    color:0x5e2e3e, roughness:0.92, side:THREE.DoubleSide }));
+  curtain.position.set(-ROOM.w/2+0.34, 3.0, -3.25);
+  curtain.rotation.y = Math.PI/2;
+  curtain.castShadow = true;
+  scene.add(curtain);
+  const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.025,0.025,3.6,10), MAT.brass);
+  rod.rotation.x = Math.PI/2; rod.position.set(-ROOM.w/2+0.34, 4.82, -1.5);
+  scene.add(rod);
+  updaters.push(t => {
+    const p = geo.attributes.position;
+    for (let i=0;i<p.count;i++){
+      const bx = base[i*3], by = base[i*3+1];
+      const sway = (1.75-by)/3.5; // 下ほど揺れる
+      p.setZ(i, Math.sin(bx*9 + t*1.4)*0.045 + Math.sin(t*0.9+by)*0.05*sway);
+      p.setX(i, bx + Math.sin(t*0.7)*0.03*sway);
+    }
+    p.needsUpdate = true;
+    geo.computeVertexNormals();
+  });
+}
+// 蜘蛛の巣（隅にひっそり）
+{
+  const pts = [];
+  const cx=-7.42, cy=5.32, cz=-5.42;
+  for (let i=0;i<7;i++){
+    const a = i/6*Math.PI/2;
+    pts.push(new THREE.Vector3(cx,cy,cz),
+             new THREE.Vector3(cx+Math.cos(a)*1.15, cy-Math.sin(a)*0.55, cz+Math.sin(a)*1.15));
+  }
+  for (let r=0.25;r<1.1;r+=0.2){
+    for (let i=0;i<6;i++){
+      const a1=i/6*Math.PI/2, a2=(i+1)/6*Math.PI/2;
+      pts.push(new THREE.Vector3(cx+Math.cos(a1)*r, cy-Math.sin(a1)*r*0.48, cz+Math.sin(a1)*r),
+               new THREE.Vector3(cx+Math.cos(a2)*r, cy-Math.sin(a2)*r*0.48, cz+Math.sin(a2)*r));
+    }
+  }
+  const web = new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color:0xcfd8e8, transparent:true, opacity:0.32 }));
+  scene.add(web);
+}
+// もじゃにヘッドホンと頭の毛束
+{
+  const furM = new THREE.MeshStandardMaterial({ color:0xe6dfd0, roughness:0.9 });
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.265,0.032,12,40,Math.PI), furM);
+  band.position.y = 0.17; band.rotation.z = 0; band.castShadow = true;
+  moja.group.add(band);
+  for (const s of [-1,1]){
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.105,0.115,0.09,24),
+      new THREE.MeshStandardMaterial({ color:0xf2a7bb, roughness:0.45, envMapIntensity:0.6 }));
+    cup.rotation.z = Math.PI/2;
+    cup.position.set(s*0.265, 0.17, 0); cup.castShadow = true;
+    moja.group.add(cup);
+    const pad = new THREE.Mesh(new THREE.TorusGeometry(0.075,0.028,10,24), furM);
+    pad.rotation.y = Math.PI/2; pad.position.set(s*0.225, 0.17, 0);
+    moja.group.add(pad);
+  }
+  const micArm = new THREE.Mesh(new THREE.CylinderGeometry(0.012,0.012,0.24,8), MAT.iron);
+  micArm.position.set(0.24, 0.02, 0.13); micArm.rotation.set(0.7,0,0.5);
+  moja.group.add(micArm);
+  const mic = new THREE.Mesh(new THREE.SphereGeometry(0.032,14,10),
+    new THREE.MeshStandardMaterial({ color:0x2a2d34, roughness:0.5 }));
+  mic.position.set(0.17,-0.03,0.21); moja.group.add(mic);
+  for (let i=0;i<3;i++){
+    const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.035,0.16,10), furM);
+    tuft.position.set((i-1)*0.055, 0.44, 0.02);
+    tuft.rotation.z = (i-1)*-0.45;
+    moja.group.add(tuft);
+  }
+}
+// 宝物の細部格上げ
+{
+  // 青磁: 貫入（ひび模様）
+  const crackle = canvasTex(512,512,(g,w,h)=>{
+    g.fillStyle = '#9db8a4'; g.fillRect(0,0,w,h);
+    g.strokeStyle = 'rgba(70,90,75,0.5)'; g.lineWidth = 1;
+    for (let i=0;i<130;i++){
+      let x=rnd(0,w), y=rnd(0,h);
+      g.beginPath(); g.moveTo(x,y);
+      for (let j=0;j<5;j++){ x+=rnd(-46,46); y+=rnd(-46,46); g.lineTo(x,y); }
+      g.stroke();
+    }
+    const grad = g.createLinearGradient(0,0,0,h);
+    grad.addColorStop(0,'rgba(255,255,255,0.14)'); grad.addColorStop(1,'rgba(40,60,50,0.18)');
+    g.fillStyle = grad; g.fillRect(0,0,w,h);
+  });
+  const celadon = TREASURES.find(t=>t.id==='celadon');
+  celadon.group.traverse(o=>{
+    if (o.isMesh && o.material.clearcoat !== undefined){
+      o.material.map = crackle; o.material.bumpMap = crackle; o.material.bumpScale = 0.12;
+      o.material.needsUpdate = true;
+    }
+  });
+  // 水晶: 虹色の輝き
+  const crystal = TREASURES.find(t=>t.id==='crystal');
+  crystal.group.traverse(o=>{
+    if (o.isMesh && o.material.transparent && o.geometry.type==='OctahedronGeometry'){
+      o.material = new THREE.MeshPhysicalMaterial({
+        color:0xcfe6fb, roughness:0.05, metalness:0, transparent:true, opacity:0.78,
+        emissive:0x2a4a72, emissiveIntensity:0.5, flatShading:true,
+        iridescence:0.85, iridescenceIOR:1.6, envMapIntensity:2.0, clearcoat:0.6 });
+      o.userData.tid = 'crystal';
+    }
+  });
+  // 鳥居: しめ縄
+  const torii = TREASURES.find(t=>t.id==='torii');
+  const rope = new THREE.Mesh(new THREE.TorusGeometry(0.3,0.032,10,36),
+    new THREE.MeshStandardMaterial({ color:0xc8a86a, roughness:0.95 }));
+  rope.position.y = 0.47; rope.scale.set(1,0.42,0.5); rope.castShadow = true;
+  torii.group.add(rope);
+  for (let i=-1;i<=1;i++){
+    const tassel = new THREE.Mesh(new THREE.ConeGeometry(0.035,0.16,10),
+      new THREE.MeshStandardMaterial({ color:0xdcc08a, roughness:0.95 }));
+    tassel.position.set(i*0.17, 0.32, 0.02); tassel.rotation.x = Math.PI;
+    torii.group.add(tassel);
+    const shide = new THREE.Mesh(new THREE.BoxGeometry(0.05,0.13,0.012), MAT.paper);
+    shide.position.set(i*0.17+0.07, 0.38, 0.03); shide.rotation.z = 0.3;
+    torii.group.add(shide);
+  }
+  // アストロラーベ: 目盛り盤
+  const astro = TREASURES.find(t=>t.id==='astrolabe');
+  const dialTex = canvasTex(384,384,(g,w,h)=>{
+    g.fillStyle = '#b8912f'; g.beginPath(); g.arc(192,192,190,0,7); g.fill();
+    g.strokeStyle = '#5e4712';
+    for (const r of [178,150,118,82]){ g.lineWidth=2.5;
+      g.beginPath(); g.arc(192,192,r,0,7); g.stroke(); }
+    for (let i=0;i<72;i++){ const a=i/72*Math.PI*2, len=i%6===0?22:11;
+      g.lineWidth = i%6===0?3.4:1.8; g.beginPath();
+      g.moveTo(192+Math.cos(a)*(178-len),192+Math.sin(a)*(178-len));
+      g.lineTo(192+Math.cos(a)*178,192+Math.sin(a)*178); g.stroke(); }
+    g.fillStyle = '#5e4712';
+    for (let i=0;i<24;i++){ const a=i/24*Math.PI*2;
+      g.beginPath(); g.arc(192+Math.cos(a)*134,192+Math.sin(a)*134,4.5,0,7); g.fill(); }
+  });
+  const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.3,0.3,0.018,48),
+    new THREE.MeshStandardMaterial({ map:dialTex, roughness:0.35, metalness:0.85, envMapIntensity:1.0 }));
+  dial.rotation.x = Math.PI/2; dial.position.y = 0.78; dial.castShadow = true;
+  astro.group.add(dial);
+  // 勾玉: 緑の宝石
+  const maga = TREASURES.find(t=>t.id==='magatama');
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.045,0),
+    new THREE.MeshPhysicalMaterial({ color:0x2e8a5e, roughness:0.08, metalness:0.1,
+      emissive:0x0d3a24, emissiveIntensity:0.7, envMapIntensity:1.8, flatShading:true }));
+  gem.position.set(0.155,0.42,0.1); maga.group.add(gem);
+  // アンモナイト: 房の仕切り線
+  const amm = TREASURES.find(t=>t.id==='ammonite');
+  const ridgeMat = new THREE.MeshStandardMaterial({ color:0x7d5f3a, roughness:0.7 });
+  for (let i=4;i<30;i+=2){
+    const a = i/29*Math.PI*4.4, r = 0.035+0.30*Math.pow(i/29,1.25);
+    const ridge = new THREE.Mesh(new THREE.TorusGeometry(0.03+0.085*(i/29),0.008,8,24), ridgeMat);
+    ridge.position.set(Math.cos(a)*r, 0.42+Math.sin(a)*r, 0.13);
+    ridge.scale.z = 0.55;
+    amm.group.add(ridge);
+  }
+}
 
 animate();
 </script>
