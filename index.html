@@ -501,7 +501,7 @@ updaters.push(t => {
 });
 
 // 懐中電灯（ポインター追従）
-const flash = new THREE.SpotLight(0xffe8c0, 60, 26, 0.46, 0.55, 1.4);
+const flash = new THREE.SpotLight(0xffe8c0, 33, 26, 0.43, 0.72, 1.35);
 flash.castShadow = true;
 flash.shadow.mapSize.set(1024,1024);
 flash.shadow.bias = -0.0015;
@@ -1726,7 +1726,7 @@ if (flash.shadow.map){ flash.shadow.map.dispose(); flash.shadow.map = null; }
       c.fillRect(128+Math.cos(a)*116-1, 128+Math.sin(a)*116-1, 2, 2); }
   });
   const face = new THREE.Mesh(new THREE.CircleGeometry(0.42,48),
-    new THREE.MeshStandardMaterial({ map:faceTex, roughness:0.7 }));
+    new THREE.MeshStandardMaterial({ map:faceTex, color:0xcabfa4, roughness:0.75 }));
   face.position.z = 0.01; g.add(face);
   const mkHand = (len,wid,col)=>{
     const pivot = new THREE.Group();
